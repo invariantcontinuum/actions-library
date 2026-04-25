@@ -1,0 +1,214 @@
+name: "Generic Release"
+description: |
+  Unified release action for Invariant Continuum projects.
+
+  Supports:
+    • node-js       – bumps package.json (+ Cargo.toml if present),
+                      commits to a release branch, tags, and creates a
+                      GitHub Release.
+    • pytkinter-app – bumps pyproject.toml, commits, tags, and creates a
+                      GitHub Release (optionally attaching build artifacts).
+
+  Omit the `bump` input to skip version-bumping and simply create / update
+  a GitHub Release from the current tag (useful when the tag was created by
+  an earlier CI step or a manual push).
+
+inputs:
+  type:
+    description: |
+      Project type. Currently supported: node-js, pytkinter-app.
+    required: true
+
+  bump:
+    description: |
+      Semver bump: major, minor, or patch. Leave empty to skip bumping
+      (the action will use the current GITHUB_REF_NAME as the tag).
+    required: false
+    default: ""
+
+  token:
+    description: |
+      GitHub token with contents:write permission (a PAT is recommended
+      so that the created tag can trigger downstream workflows).
+    required: true
+
+  files:
+    description: |
+      Comma-separated list of additional files to bump. The action
+      performs a simple in-place replacement of the old version string.
+    required: false
+    default: ""
+
+  artifact-path:
+    description: |
+      Glob path to artifacts that should be attached to the GitHub Release.
+      Example: "artifacts/*"
+    required: false
+    default: ""
+
+  draft:
+    description: "Create a draft release."
+    required: false
+    default: "false"
+
+  generate-notes:
+    description: "Auto-generate release notes."
+    required: false
+    default: "true"
+
+  branch-prefix:
+    description: "Prefix for the release branch name."
+    required: false
+    default: "release"
+
+outputs:
+  version:
+    description: "The released version (without leading v)."
+    value: ${{ steps.meta.outputs.version }}
+  branch:
+    description: "The release branch name."
+    value: ${{ steps.meta.outputs.branch }}
+  tag:
+    description: "The Git tag."
+    value: ${{ steps.meta.outputs.tag }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Determine version / tag / branch
+      id: meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        TYPE="${{ inputs.type }}"
+        BUMP="${{ inputs.bump }}"
+        PREFIX="${{ inputs.branch-prefix }}"
+
+        # ------------------------------------------------------------------
+        # 1. Read current version from the canonical file for this type
+        # ------------------------------------------------------------------
+        if [[ -n "$BUMP" ]]; then
+          case "$TYPE" in
+            node-js)
+              CURRENT=$(node -p "require('./package.json').version")
+              ;;
+            pytkinter-app)
+              CURRENT=$(python3 -c "
+import sys, tomllib
+with open('pyproject.toml','rb') as f:
+    print(tomllib.load(f)['project']['version'])
+")
+              ;;
+            *)
+              echo "Unknown type: $TYPE"
+              exit 1
+              ;;
+          esac
+          echo "Current version: $CURRENT"
+
+          # --------------------------------------------------------------
+          # 2. Compute next version
+          # --------------------------------------------------------------
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          case "$BUMP" in
+            major)
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+              ;;
+            minor)
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+            *)
+              echo "Invalid bump: $BUMP (use major, minor, or patch)"
+              exit 1
+              ;;
+          esac
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          TAG="v${NEW_VERSION}"
+          BRANCH="${PREFIX}-${TAG}"
+          echo "New version: $NEW_VERSION"
+        else
+          # No bump requested – use the current ref (must be a tag push)
+          TAG="${GITHUB_REF_NAME}"
+          NEW_VERSION="${TAG#v}"
+          BRANCH="${GITHUB_REF_NAME}"
+          echo "Skipping bump. Using current tag: $TAG"
+        fi
+
+        echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+        echo "current=${CURRENT:-}" >> "$GITHUB_OUTPUT"
+
+    - name: Bump version files
+      if: inputs.bump != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        TYPE="${{ inputs.type }}"
+        CURRENT="${{ steps.meta.outputs.current }}"
+        VERSION="${{ steps.meta.outputs.version }}"
+
+        case "$TYPE" in
+          node-js)
+            node -e "
+const fs = require('fs');
+const p = JSON.parse(fs.readFileSync('package.json'));
+p.version = '${VERSION}';
+fs.writeFileSync('package.json', JSON.stringify(p, null, 2) + '\n');
+"
+            # Also bump Cargo.toml workspace version if it exists
+            if [[ -f Cargo.toml ]]; then
+              sed -i "/^\[workspace\.package\]/,/^\[/{s/^version = \"${CURRENT}\"/version = \"${VERSION}\"/}" Cargo.toml
+            fi
+            ;;
+          pytkinter-app)
+            sed -i "s/^version = \"${CURRENT}\"/version = \"${VERSION}\"/" pyproject.toml
+            ;;
+        esac
+
+        # Bump any extra user-supplied files
+        IFS=',' read -ra EXTRA_FILES <<< "${{ inputs.files }}"
+        for f in "${EXTRA_FILES[@]}"; do
+          [[ -z "$f" ]] && continue
+          if [[ -f "$f" ]]; then
+            sed -i "s/${CURRENT}/${VERSION}/g" "$f"
+          fi
+        done
+
+    - name: Commit, branch, and tag
+      if: inputs.bump != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+
+        BRANCH="${{ steps.meta.outputs.branch }}"
+        TAG="${{ steps.meta.outputs.tag }}"
+        VERSION="${{ steps.meta.outputs.version }}"
+
+        git checkout -b "$BRANCH"
+        git add -A
+        git commit -m "chore(release): ${TAG}" || true
+        git push origin "$BRANCH"
+        git tag "$TAG"
+        git push origin "$TAG"
+
+    - name: Create GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ steps.meta.outputs.tag }}
+        name: "Release ${{ steps.meta.outputs.tag }}"
+        target_commitish: ${{ steps.meta.outputs.branch }}
+        draft: ${{ inputs.draft }}
+        generate_release_notes: ${{ inputs.generate-notes }}
+        files: ${{ inputs.artifact-path }}
+        token: ${{ inputs.token }}

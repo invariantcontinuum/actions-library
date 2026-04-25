@@ -1,0 +1,97 @@
+name: "Download Chromium Asset"
+description: |
+  Detects the current runner platform (Linux/macOS/Windows × x64/arm64),
+  downloads the matching ungoogled Chromium binary from upstream GitHub
+  releases, caches it between runs, and extracts `.tar.xz` archives.
+
+inputs:
+  output-dir:
+    description: "Directory to place the downloaded asset."
+    required: true
+    default: "packaging/assets"
+  cache-key:
+    description: |
+      Optional cache-key suffix. Bump this when you update the Chromium
+      versions baked into this action.
+    required: false
+    default: "v1"
+
+outputs:
+  asset-path:
+    description: "Path to the downloaded archive/binary."
+    value: ${{ steps.download.outputs.asset-path }}
+  extracted-path:
+    description: "Path to the extracted directory (tar.xz only)."
+    value: ${{ steps.download.outputs.extracted-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Cache Chromium assets
+      uses: actions/cache@v4
+      with:
+        path: ${{ inputs.output-dir }}
+        key: chromium-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key }}
+        restore-keys: |
+          chromium-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Download and prepare Chromium
+      id: download
+      shell: bash
+      run: |
+        set -euo pipefail
+        OUTDIR="${{ inputs.output-dir }}"
+        mkdir -p "$OUTDIR"
+
+        # Map runner labels to download URLs
+        OS="${{ runner.os }}"
+        ARCH="${{ runner.arch }}"
+
+        case "${OS}-${ARCH}" in
+          Linux-X64)
+            URL="https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/146.0.7680.177-1/ungoogled-chromium-146.0.7680.177-1-x86_64_linux.tar.xz"
+            ;;
+          Linux-ARM64)
+            URL="https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/147.0.7727.55-1/ungoogled-chromium-147.0.7727.55-1-arm64_linux.tar.xz"
+            ;;
+          macOS-X64)
+            URL="https://github.com/claudiodekker/ungoogled-chromium-macos/releases/download/130.0.6723.91-1.1/ungoogled-chromium_130.0.6723.91-1.1_x86-64-macos-signed.dmg"
+            ;;
+          macOS-ARM64)
+            URL="https://github.com/claudiodekker/ungoogled-chromium-macos/releases/download/130.0.6723.91-1.1/ungoogled-chromium_130.0.6723.91-1.1_arm64-macos-signed.dmg"
+            ;;
+          Windows-X64)
+            URL="https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/download/147.0.7727.101-1.1/ungoogled-chromium_147.0.7727.101-1.1_installer_x64.exe"
+            ;;
+          Windows-ARM64)
+            URL="https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/download/147.0.7727.101-1.1/ungoogled-chromium_147.0.7727.101-1.1_installer_arm64.exe"
+            ;;
+          *)
+            echo "Unsupported platform: ${OS} ${ARCH}"
+            exit 1
+            ;;
+        esac
+
+        FILENAME="${URL##*/}"
+        FILEPATH="${OUTDIR}/${FILENAME}"
+
+        if [[ -f "$FILEPATH" ]]; then
+          echo "Using cached asset: $FILEPATH"
+        else
+          echo "Downloading $FILENAME ..."
+          curl --fail -L --progress-bar -o "$FILEPATH" "$URL"
+          echo "Downloaded $(stat -c%s "$FILEPATH" 2>/dev/null || stat -f%z "$FILEPATH") bytes"
+        fi
+
+        echo "asset-path=$FILEPATH" >> "$GITHUB_OUTPUT"
+
+        # Extract tar.xz archives so PyInstaller can bundle the directory
+        if [[ "$FILENAME" == *.tar.xz ]]; then
+          EXTRACT_DIR="${OUTDIR}/chromium"
+          mkdir -p "$EXTRACT_DIR"
+          echo "Extracting $FILENAME -> $EXTRACT_DIR"
+          tar -xf "$FILEPATH" -C "$EXTRACT_DIR" --strip-components=1
+          echo "extracted-path=$EXTRACT_DIR" >> "$GITHUB_OUTPUT"
+        else
+          echo "extracted-path=$FILEPATH" >> "$GITHUB_OUTPUT"
+        fi
