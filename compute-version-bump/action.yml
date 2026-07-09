@@ -1,0 +1,67 @@
+name: "Compute Version Bump"
+description: |
+  Derives a semver bump level (major / minor / patch) from conventional-commit
+  subjects between the last `v*` tag and HEAD.
+
+    • `type!:` or a `BREAKING CHANGE` footer  → major
+    • `feat:` / `feat(scope):`                → minor
+    • anything else                           → patch (default-bump)
+
+  Requires a full-history checkout (`fetch-depth: 0`) so tags and the commit
+  range are visible. Pass `override` to force a specific bump (e.g. from a
+  workflow_dispatch input) and skip detection entirely.
+
+inputs:
+  default-bump:
+    description: "Bump used when no feat/breaking commits are found."
+    required: false
+    default: "patch"
+  override:
+    description: "Explicit bump (major|minor|patch). Skips commit detection."
+    required: false
+    default: ""
+
+outputs:
+  bump:
+    description: "The computed bump level: major, minor, or patch."
+    value: ${{ steps.detect.outputs.bump }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Detect bump from conventional commits
+      id: detect
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        OVERRIDE="${{ inputs.override }}"
+        if [[ -n "$OVERRIDE" ]]; then
+          case "$OVERRIDE" in
+            major|minor|patch) ;;
+            *) echo "Invalid override: $OVERRIDE (use major|minor|patch)"; exit 1 ;;
+          esac
+          echo "bump=$OVERRIDE" >> "$GITHUB_OUTPUT"
+          echo "Using override bump: $OVERRIDE"
+          exit 0
+        fi
+
+        LAST_TAG="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+        if [[ -n "$LAST_TAG" ]]; then
+          RANGE="${LAST_TAG}..HEAD"
+        else
+          RANGE="HEAD"
+        fi
+        echo "Scanning commit range: $RANGE"
+
+        LOG="$(git log --format='%s%n%b' "$RANGE")"
+
+        BUMP="${{ inputs.default-bump }}"
+        if grep -qiE '^[a-z]+(\([^)]*\))?!:' <<< "$LOG" || grep -qiE 'BREAKING[ -]CHANGE' <<< "$LOG"; then
+          BUMP="major"
+        elif grep -qiE '^feat(\([^)]*\))?:' <<< "$LOG"; then
+          BUMP="minor"
+        fi
+
+        echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+        echo "Computed bump: $BUMP"

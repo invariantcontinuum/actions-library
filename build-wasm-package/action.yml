@@ -1,0 +1,48 @@
+name: "Build WASM npm Package"
+description: |
+  Builds the @invariantcontinuum/graph WASM targets (graph-worker-wasm and
+  graph-main-wasm) with wasm-pack and assembles the publishable npm package in
+  `pkg/`: WASM binaries + JS glue + the react/ bridge + package.json + README.
+
+  Run from the graph repository root after checkout. Installs the Rust
+  nightly toolchain with the wasm32-unknown-unknown target and caches builds.
+
+inputs:
+  toolchain:
+    description: "Rust toolchain to install."
+    required: false
+    default: "nightly"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Rust toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ inputs.toolchain }}
+        targets: wasm32-unknown-unknown
+
+    - name: Cache Rust builds
+      uses: Swatinem/rust-cache@v2
+
+    - name: Install wasm-pack
+      uses: jetli/wasm-pack-action@v0.4.0
+      with:
+        version: "latest"
+
+    - name: Build WASM targets
+      shell: bash
+      run: |
+        set -euo pipefail
+        wasm-pack build --target web --out-dir ../../pkg crates/graph-worker-wasm --out-name graph_worker_wasm
+        wasm-pack build --target web --out-dir ../../pkg-main crates/graph-main-wasm --out-name graph_main_wasm
+        cp pkg-main/graph_main_wasm* pkg/
+        rm -rf pkg-main
+
+    - name: Assemble package contents
+      shell: bash
+      run: |
+        set -euo pipefail
+        cp -r react/ pkg/react/
+        cp package.json pkg/package.json
+        [ -f README.md ] && cp README.md pkg/README.md || true

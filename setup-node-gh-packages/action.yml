@@ -1,0 +1,39 @@
+name: "Setup Node with GitHub Packages"
+description: |
+  Sets up Node.js with the npm registry pointed at GitHub Packages
+  (npm.pkg.github.com) for a given scope, and exports NODE_AUTH_TOKEN into the
+  job environment so every subsequent `npm install` / `npm publish` step
+  authenticates without per-step env wiring.
+
+inputs:
+  node-version:
+    description: "Node.js version."
+    required: false
+    default: "22"
+  scope:
+    description: "npm scope routed to GitHub Packages."
+    required: false
+    default: "@invariantcontinuum"
+  token:
+    description: "Token with packages:read (or write for publishing). GITHUB_TOKEN works for same-org public packages."
+    required: true
+  cache-dependency-path:
+    description: "Path to a lockfile to enable npm caching. Empty disables caching."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        registry-url: "https://npm.pkg.github.com"
+        scope: ${{ inputs.scope }}
+        cache: ${{ inputs.cache-dependency-path != '' && 'npm' || '' }}
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+    - name: Export NODE_AUTH_TOKEN
+      shell: bash
+      run: echo "NODE_AUTH_TOKEN=${{ inputs.token }}" >> "$GITHUB_ENV"
